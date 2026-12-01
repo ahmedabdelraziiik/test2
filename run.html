@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DriveWorks Live</title>
+    <style>
+        :root {
+            --bg: #f3f5f8;
+            --bar: #ffffff;
+            --text: #1d2530;
+            --muted: #64707d;
+            --border: #d5dbe3;
+            --accent: #1f5fbf;
+            --accent-hover: #184d9c;
+            --error: #c62828;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #12161c;
+                --bar: #1b2129;
+                --text: #e6eaef;
+                --muted: #9aa5b1;
+                --border: #333d49;
+                --accent: #4a8ae8;
+                --accent-hover: #6aa0ee;
+                --error: #ef6b6b;
+            }
+        }
+        * { box-sizing: border-box; }
+        html, body { height: 100%; }
+        body {
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            background: var(--bg);
+            color: var(--text);
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        }
+        header {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+            padding: 10px 16px;
+            background: var(--bar);
+            border-bottom: 1px solid var(--border);
+        }
+        .title { font-weight: 700; flex: 1; }
+        .user { color: var(--muted); font-size: 0.9rem; }
+        button {
+            padding: 7px 14px;
+            font-size: 0.9rem;
+            font-weight: 600;
+            color: #fff;
+            background: var(--accent);
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+        }
+        button:hover { background: var(--accent-hover); }
+        button:disabled { opacity: 0.6; cursor: wait; }
+        #specification-output { flex: 1; position: relative; overflow: auto; }
+        .message { padding: 32px 16px; text-align: center; color: var(--muted); }
+        .message.error { color: var(--error); }
+    </style>
+</head>
+<body>
+    <header>
+        <div class="title" id="title">DriveWorks Live</div>
+        <div class="user" id="user"></div>
+        <button id="logoutButton">Log out</button>
+    </header>
+
+    <div id="specification-output">
+        <div class="message" id="message">Loading…</div>
+    </div>
+
+    <script src="config.js"></script>
+    <script>
+        const output = document.getElementById('specification-output');
+        const messageEl = document.getElementById('message');
+        const logoutButton = document.getElementById('logoutButton');
+
+        function safeGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+        function safeSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+        function safeRemove(k) { try { localStorage.removeItem(k); } catch (e) {} }
+
+        let DW_CLIENT = null;
+        const sessionId = safeGet('sessionId');
+
+        function redirectToLogin(text, state) {
+            safeRemove('sessionId');
+            safeRemove('sessionUsername');
+            safeSet('loginNotice', JSON.stringify({ text, state }));
+            window.location.href = 'login.html';
+        }
+
+        function showError(text) {
+            messageEl.textContent = text;
+            messageEl.className = 'message error';
+        }
+
+        if (!sessionId || sessionId === 'undefined') {
+            redirectToLogin('Please sign in first.', 'error');
+        } else {
+            const user = safeGet('sessionUsername');
+            if (user) document.getElementById('user').textContent = user;
+            if (config.projectName) document.getElementById('title').textContent = config.projectName;
+
+            const script = document.createElement('script');
+            script.src = config.serverUrl + '/DriveWorksLiveIntegrationClient.min.js';
+            script.onload = start;
+            script.onerror = () => showError('Cannot reach the DriveWorks Live server.');
+            document.body.appendChild(script);
+        }
+
+        async function start() {
+            try {
+                DW_CLIENT = new window.DriveWorksLiveClient(config.serverUrl);
+                DW_CLIENT._sessionId = sessionId; // restore the session from login
+            } catch (e) {
+                console.error(e);
+                return redirectToLogin('Cannot start the DriveWorks Live client.', 'error');
+            }
+
+            if (!config.projectName) {
+                return showError('No project set. Add projectName in config.js.');
+            }
+
+            try {
+                const specification = await DW_CLIENT.createSpecification(config.groupAlias, config.projectName);
+                if (!specification._id) {
+                    return redirectToLogin('No connection found. Please sign in again.', 'error');
+                }
+
+                messageEl.remove();
+                await specification.render(output);
+
+                specification.registerSpecificationCancelledDelegate(() => logout());
+                specification.registerSpecificationClosedDelegate(() => logout());
+
+                if (config.specificationPingInterval > 0) {
+                    specification.enableAutoPing(config.specificationPingInterval);
+                }
+
+                const formData = await specification.getFormData();
+                document.title = formData.form.specificationName + ' | DriveWorks Live';
+            } catch (err) {
+                console.error(err);
+                if (String(err).includes('401')) {
+                    return redirectToLogin('Your session has expired. Please sign in again.', 'error');
+                }
+                showError('Could not load the project "' + config.projectName + '".');
+            }
+        }
+
+        async function logout() {
+            logoutButton.disabled = true;
+            try {
+                if (DW_CLIENT) await DW_CLIENT.logoutGroup(config.groupAlias);
+            } catch (e) {
+                console.error(e);
+            }
+            redirectToLogin('You have been logged out.', 'success');
+        }
+
+        logoutButton.addEventListener('click', logout);
+    </script>
+</body>
+</html>
